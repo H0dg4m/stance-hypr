@@ -57,7 +57,9 @@ Usage:
   stance waybar                        One status line for a Waybar custom module
   stance confirm                       Keep the last change
   stance revert                        Undo the last change now
-  stance persist [--print]             Save the current setup to your Hyprland config dir
+  stance persist [--print] [--wire]    Save the current setup to your Hyprland config dir
+      --wire also appends one guarded load line to your main config (backup kept)
+  stance persist status                Is a saved layout loaded at startup, and is it current
   stance mode list
   stance mode show <name>
   stance mode apply <name> [--no-extras]
@@ -131,6 +133,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--custom",
     "--no-confirm",
     "--print",
+    "--wire",
     "--force",
     "--no-extras",
     "--with-quick",
@@ -434,9 +437,13 @@ fn run(a: &Args) -> Result<ExitCode> {
             a.max_pos(1)?;
             emit(json, &commands::revert(&ctx)?);
         }
+        "persist" if a.pos.get(1).map(String::as_str) == Some("status") => {
+            a.max_pos(2)?;
+            persist_status_cmd(hypr, json)?;
+        }
         "persist" => {
             a.max_pos(1)?;
-            persist_cmd(&ctx, hypr, a.has("--print"), json)?;
+            persist_cmd(&ctx, hypr, a.has("--print"), a.has("--wire"), json)?;
         }
         "mode" => mode_cmd(a, &ctx, hypr, json)?,
         "night" => night_cmd(a, &ctx, hypr, json)?,
@@ -1547,7 +1554,37 @@ fn quick_cmd(ctx: &Ctx, hypr: &dyn Backend, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn persist_cmd(ctx: &Ctx, hypr: &dyn Backend, print: bool, json: bool) -> Result<()> {
+fn persist_status_cmd(hypr: &dyn Backend, json: bool) -> Result<()> {
+    let parser = hypr.parser()?;
+    let st = persist::status(&hypr.monitors()?, parser)?;
+    if json {
+        ok_json(&st);
+    } else {
+        println!(
+            "file     {} ({})",
+            st.path.display(),
+            if st.saved { "saved" } else { "missing" }
+        );
+        println!("loaded   {}", if st.loaded { "yes" } else { "no" });
+        println!(
+            "current  {}",
+            match st.current {
+                Some(true) => "yes",
+                _ => "no: run `stance persist`",
+            }
+        );
+        println!("startup  {}", st.startup);
+        if st.overridden {
+            println!(
+                "nwg-displays loads after stance in {}; move the stance line below it",
+                st.config.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn persist_cmd(ctx: &Ctx, hypr: &dyn Backend, print: bool, wire: bool, json: bool) -> Result<()> {
     backend::Caps::require(
         hypr.capabilities().persist,
         hypr.name(),
@@ -1573,14 +1610,24 @@ fn persist_cmd(ctx: &Ctx, hypr: &dyn Backend, print: bool, json: bool) -> Result
     }
     let path = persist::write(&text, parser)?;
     let line = persist::load_line(parser);
+    let wired = if wire { persist::wire(parser)? } else { false };
+    let st = persist::status(&hypr.monitors()?, parser)?;
     if json {
-        ok_json(&json!({ "path": path, "load_line": line }));
+        ok_json(&json!({ "path": path, "load_line": line, "wired": wired, "status": st }));
     } else {
         println!("wrote {}", path.display());
-        println!(
-            "make sure your Hyprland config loads it once (after nwg-displays' monitors file, if any):"
-        );
-        println!("  {line}");
+        if wired {
+            println!(
+                "added `{}` to {} (backup: .stance-bak)",
+                persist::wire_line(parser),
+                st.config.display()
+            );
+        } else if !st.loaded {
+            println!(
+                "make sure your Hyprland config loads it once (after nwg-displays' monitors file, if any):"
+            );
+            println!("  {line}   (or run `stance persist --wire`)");
+        }
     }
     Ok(())
 }

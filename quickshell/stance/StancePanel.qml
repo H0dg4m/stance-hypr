@@ -168,6 +168,46 @@ ColumnLayout {
         }
     }
 
+    // A restart would bring back another layout: offer to keep this one.
+    Rectangle {
+        readonly property var st: panel.service.persistState
+        visible: st !== null && panel.service.pending === null && st.current === false
+        Layout.fillWidth: true
+        implicitHeight: startupRow.implicitHeight + 16
+        radius: panel.theme.chipRadius
+        color: panel.theme.card
+        RowLayout {
+            id: startupRow
+            x: 10; y: 8
+            width: parent.width - 20
+            spacing: 8
+            StanceIcon { theme: panel.theme; name: "restart_alt"; size: panel.theme.fontSize + 2; color: panel.theme.textDim }
+            Text {
+                textFormat: Text.PlainText
+                text: {
+                    const st = parent.parent.st;
+                    if (!st) return "";
+                    if (st.overridden) return StanceI18n.t("nwg-displays loads after stance in your Hyprland config and wins on restart; move the stance line below it.");
+                    if (st.startup === "stance") return StanceI18n.t("A restart brings back your saved layout, not this one.");
+                    if (st.startup === "nwg-displays") return StanceI18n.t("A restart brings back the nwg-displays layout, not this one.");
+                    return StanceI18n.t("This layout lasts until restart.");
+                }
+                color: panel.theme.textDim
+                font.family: panel.theme.fontFamily
+                font.pixelSize: panel.theme.fontSize - 2
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            StanceChip {
+                visible: !parent.parent.st || !parent.parent.st.overridden
+                theme: panel.theme
+                icon: "save"
+                label: StanceI18n.t("Use at startup")
+                onClicked: panel.service.persistLayout()
+            }
+        }
+    }
+
 
     }
 

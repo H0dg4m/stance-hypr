@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::backend::{Backend, Hyprland};
 use crate::hypr::{Instance, check_private_dir, current_uid};
-use crate::model::Parser;
+use crate::model::{Monitor, Parser};
+use crate::persist;
 
 /// Hyprland releases stance has been tested against.
 pub const TESTED: &[&str] = &["0.55", "0.56", "0.57"];
@@ -24,7 +25,6 @@ pub fn newer_than_tested(version: &str) -> bool {
     let newest = TESTED.iter().filter_map(|t| mm(t)).max();
     matches!((mm(version), newest), (Some(v), Some(n)) if v > n)
 }
-const PERSIST_NAME: &str = "stance-monitors";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,7 +121,8 @@ pub fn run() -> Vec<Check> {
         }
     };
 
-    match hypr.monitors() {
+    let mons = hypr.monitors();
+    match &mons {
         Ok(m) => {
             let names: Vec<_> = m.iter().map(|m| m.name.as_str()).collect();
             out.push(check(
@@ -140,11 +141,11 @@ pub fn run() -> Vec<Check> {
                 ));
             }
         }
-        Err(e) => out.push(check("monitors", Status::Fail, e.message)),
+        Err(e) => out.push(check("monitors", Status::Fail, e.message.clone())),
     }
 
     if let Some(p) = parser {
-        out.extend(config_checks(&hypr_config_dir(), p));
+        out.extend(config_checks(&hypr_config_dir(), p, mons.as_deref().ok()));
     }
     out.extend(dir_checks());
     out
@@ -164,111 +165,66 @@ fn hypr_config_dir() -> PathBuf {
         .join("hypr")
 }
 
-/// True if any non-comment line of `text` loads the persist file.
-fn loads_persist(text: &str, parser: Parser) -> bool {
-    text.lines().map(str::trim).any(|l| match parser {
-        Parser::Lua => {
-            !l.starts_with("--")
-                && (l.contains(&format!("require(\"{PERSIST_NAME}\")"))
-                    || l.contains(&format!("require('{PERSIST_NAME}')")))
-        }
-        Parser::Legacy => {
-            !l.starts_with('#')
-                && l.starts_with("source")
-                && l.contains(&format!("{PERSIST_NAME}.conf"))
-        }
-    })
-}
-
-/// Line index of the first non-comment line matching `needle`.
-fn line_of(text: &str, needle: &str, comment: &str) -> Option<usize> {
-    text.lines().position(|l| {
-        let l = l.trim();
-        !l.starts_with(comment) && l.contains(needle)
-    })
-}
-
-fn config_checks(dir: &Path, parser: Parser) -> Vec<Check> {
+fn config_checks(dir: &Path, parser: Parser, mons: Option<&[Monitor]>) -> Vec<Check> {
     let mut out = Vec::new();
-    let (main, ext, comment) = match parser {
-        Parser::Lua => (dir.join("hyprland.lua"), "lua", "--"),
-        Parser::Legacy => (dir.join("hyprland.conf"), "conf", "#"),
-    };
-    let Ok(text) = fs::read_to_string(&main) else {
+    let st = persist::status_in(dir, mons, parser);
+    if fs::read_to_string(&st.config).is_err() {
         out.push(check(
             "config",
             Status::Warn,
-            format!("cannot read {}", main.display()),
+            format!("cannot read {}", st.config.display()),
         ));
         return out;
-    };
+    }
     out.push(check(
         "config",
         Status::Ok,
-        format!("main config {}", main.display()),
+        format!("main config {}", st.config.display()),
     ));
-
-    let persist = dir.join(format!("{PERSIST_NAME}.{ext}"));
-    let loaded = loads_persist(&text, parser);
-    let line = match parser {
-        Parser::Lua => format!("require(\"{PERSIST_NAME}\")"),
-        Parser::Legacy => format!("source = ~/.config/hypr/{PERSIST_NAME}.conf"),
-    };
-    match (persist.exists(), loaded) {
-        (_, true) => out.push(check(
-            "persist",
-            Status::Ok,
-            format!("{} is loaded by your config", persist.display()),
-        )),
-        (true, false) => out.push(check(
-            "persist",
+    let fix = "use \"Use at startup\" in the panel or run `stance persist --wire`";
+    let (status, msg) = match &st {
+        s if s.wired && !s.saved => (
             Status::Warn,
             format!(
-                "{} exists but is not loaded; add `{line}` to {}",
-                persist.display(),
-                main.display()
+                "your config loads {} but the file is missing; run `stance persist`",
+                s.path.display()
             ),
-        )),
-        (false, false) => out.push(check(
-            "persist",
-            Status::Info,
+        ),
+        s if s.overridden => (
+            Status::Warn,
             format!(
-                "not set up yet; `stance persist` will write {} and you add `{line}` once",
-                persist.display()
+                "nwg-displays loads after stance and overrides the saved layout on restart; move the stance line below nwg-displays' in {}",
+                s.config.display()
             ),
-        )),
-    }
-
-    // nwg-displays writes monitors.{lua,conf}; whichever loads last wins.
-    let nwg = dir.join(format!("monitors.{ext}"));
-    let is_nwg = fs::read_to_string(&nwg)
-        .is_ok_and(|t| t.lines().next().is_some_and(|l| l.contains("nwg-displays")));
-    if is_nwg {
-        let nwg_needle = match parser {
-            Parser::Lua => "require(\"monitors\")",
-            Parser::Legacy => "monitors.conf",
-        };
-        let nwg_at = line_of(&text, nwg_needle, comment);
-        let stance_at = line_of(&text, PERSIST_NAME, comment);
-        let msg = match (nwg_at, stance_at) {
-            (Some(n), Some(s)) if s > n => {
-                "nwg-displays config found; stance loads after it, so stance wins".to_string()
-            }
-            (Some(_), Some(_)) => {
-                "nwg-displays config loads after stance and will override persisted settings"
-                    .to_string()
-            }
-            _ => format!(
-                "nwg-displays config {} found; load stance after it so persisted settings win",
-                nwg.display()
-            ),
-        };
-        let status = if matches!((nwg_at, stance_at), (Some(n), Some(s)) if s < n) {
-            Status::Warn
-        } else {
-            Status::Info
-        };
-        out.push(check("nwg_displays", status, msg));
+        ),
+        s if s.loaded && s.current == Some(false) => (
+            Status::Warn,
+            "the layout saved for startup differs from the current one; a restart brings back the saved one (run `stance persist` to keep this one)".to_string(),
+        ),
+        s if s.loaded => (
+            Status::Ok,
+            format!("{} loads at startup", s.path.display()),
+        ),
+        s if s.saved => (
+            Status::Warn,
+            format!("{} exists but is not loaded; {fix}", s.path.display()),
+        ),
+        s if s.nwg => (
+            Status::Warn,
+            format!("changes made with stance are lost on restart (nwg-displays' layout comes back); {fix}"),
+        ),
+        _ => (
+            Status::Info,
+            format!("changes made with stance last until restart; {fix} to keep a layout"),
+        ),
+    };
+    out.push(check("persist", status, msg));
+    if st.nwg && st.loaded && !st.overridden {
+        out.push(check(
+            "nwg_displays",
+            Status::Info,
+            "nwg-displays config found; stance loads after it, so stance wins",
+        ));
     }
     out
 }
@@ -680,32 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_lua_require() {
-        assert!(loads_persist(
-            "require(\"monitors\")\nrequire(\"stance-monitors\")",
-            Parser::Lua
-        ));
-        assert!(loads_persist("  require('stance-monitors')", Parser::Lua));
-        assert!(!loads_persist(
-            "-- require(\"stance-monitors\")",
-            Parser::Lua
-        ));
-        assert!(!loads_persist("require(\"monitors\")", Parser::Lua));
-    }
-
-    #[test]
-    fn detects_legacy_source() {
-        assert!(loads_persist(
-            "source = ~/.config/hypr/stance-monitors.conf",
-            Parser::Legacy
-        ));
-        assert!(!loads_persist(
-            "# source = ~/.config/hypr/stance-monitors.conf",
-            Parser::Legacy
-        ));
-    }
-
-    #[test]
     fn nwg_order() {
         let dir = std::env::temp_dir().join(format!("stance-doctor-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -715,15 +645,21 @@ mod tests {
             "require(\"stance-monitors\")\nrequire(\"monitors\")\n",
         )
         .unwrap();
-        let c = config_checks(&dir, Parser::Lua);
-        let nwg = c.iter().find(|c| c.id == "nwg_displays").unwrap();
-        assert_eq!(nwg.status, Status::Warn);
+        fs::write(
+            dir.join("stance-monitors.lua"),
+            "hl.monitor({ output = \"A-1\" })\n",
+        )
+        .unwrap();
+        let c = config_checks(&dir, Parser::Lua, None);
+        let p = c.iter().find(|c| c.id == "persist").unwrap();
+        assert_eq!(p.status, Status::Warn);
+        assert!(p.message.contains("overrides"), "{}", p.message);
         fs::write(
             dir.join("hyprland.lua"),
             "require(\"monitors\")\nrequire(\"stance-monitors\")\n",
         )
         .unwrap();
-        let c = config_checks(&dir, Parser::Lua);
+        let c = config_checks(&dir, Parser::Lua, None);
         assert_eq!(
             c.iter().find(|c| c.id == "nwg_displays").unwrap().status,
             Status::Info
@@ -731,6 +667,27 @@ mod tests {
         assert_eq!(
             c.iter().find(|c| c.id == "persist").unwrap().status,
             Status::Ok
+        );
+        // Not set up while nwg-displays owns the layout: changes are lost.
+        fs::remove_file(dir.join("stance-monitors.lua")).unwrap();
+        fs::write(dir.join("hyprland.lua"), "require(\"monitors\")\n").unwrap();
+        let c = config_checks(&dir, Parser::Lua, None);
+        let p = c.iter().find(|c| c.id == "persist").unwrap();
+        assert_eq!(p.status, Status::Warn);
+        assert!(p.message.contains("lost on restart"), "{}", p.message);
+        // Load line without the file.
+        fs::write(
+            dir.join("hyprland.lua"),
+            "require(\"monitors\")\nrequire(\"stance-monitors\")\n",
+        )
+        .unwrap();
+        let c = config_checks(&dir, Parser::Lua, None);
+        assert!(
+            c.iter()
+                .find(|c| c.id == "persist")
+                .unwrap()
+                .message
+                .contains("missing")
         );
         fs::remove_dir_all(&dir).ok();
     }

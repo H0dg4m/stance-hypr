@@ -16,6 +16,10 @@ Item {
     property string lastError: ""
     property string lastNote: ""
     property bool busy: actProc.running
+    // `stance persist status`: { saved, wired, loaded, overridden, nwg,
+    // current, startup } or null. Tells the panel a restart would bring
+    // back another layout.
+    property var persistState: null
     // `stance quick` result: { night, brightness, sinks, errors } or null.
     property var quick: null
     property string quickError: ""
@@ -478,6 +482,7 @@ Item {
 
     function refresh() {
         listProc.running = true;
+        persistProc.running = true;
         modesProc.running = true;
         quickProc.running = true;
         if (autoTheme)
@@ -496,8 +501,10 @@ Item {
     }
 
     function run(args) {
-        if (actProc.running)
+        if (actProc.running) {
+            lastNote = StanceI18n.t("Still applying the previous change; try again in a moment");
             return;
+        }
         actProc.command = [svc.bin].concat(withTimeout(args)).concat(["--json"]);
         actProc.running = true;
     }
@@ -505,6 +512,9 @@ Item {
     function confirm() { run(["confirm"]); }
     function revert() { run(["revert"]); }
     function applyMode(name) { run(["mode", "apply", name]); }
+    // Saves the current layout for startup and, the first time, adds one
+    // guarded line to the Hyprland config (a backup is kept).
+    function persistLayout() { run(["persist", "--wire"]); }
 
     function parse(text) {
         try {
@@ -524,6 +534,20 @@ Item {
                     svc.monitors = r.data;
                 else if (r && r.error)
                     svc.lastError = r.error.message;
+                else
+                    svc.lastError = StanceI18n.t("stance returned no output");
+            }
+        }
+    }
+
+    Process {
+        id: persistProc
+        command: [svc.bin, "persist", "status", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const r = svc.parse(text);
+                // An older stance has no `persist status`: no hint, no error.
+                svc.persistState = r && r.ok ? r.data : null;
             }
         }
     }
@@ -591,6 +615,7 @@ Item {
                     svc.lastError = StanceI18n.t("stance returned no output");
                 } else if (!r.ok) {
                     svc.lastError = r.error.message;
+                    svc.lastNote = "";
                 } else {
                     svc.lastError = "";
                     svc.lastNote = (r.data && r.data.warnings && r.data.warnings.length) ? r.data.warnings.join("\n") : "";
