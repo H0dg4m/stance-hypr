@@ -1555,6 +1555,11 @@ fn quick_cmd(ctx: &Ctx, hypr: &dyn Backend, json: bool) -> Result<()> {
 }
 
 fn persist_status_cmd(hypr: &dyn Backend, json: bool) -> Result<()> {
+    backend::Caps::require(
+        hypr.capabilities().persist,
+        hypr.name(),
+        "saving the display setup",
+    )?;
     let parser = hypr.parser()?;
     let st = persist::status(&hypr.monitors()?, parser)?;
     if json {

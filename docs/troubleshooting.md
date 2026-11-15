@@ -64,18 +64,34 @@ symptom, why it happens and the fix. Messages are matched by their start.
 - **Fix:** harmless unless you use `stance persist`; then keep the config in
   `~/.config/hypr` or load `stance-monitors` from wherever it is.
 
-### `stance-monitors.lua exists but is not loaded; add require("stance-monitors") …`
+### `changes made with stance are lost on restart (nwg-displays' layout comes back)`
+- **Symptom:** `warn persist`; a layout set from the panel is gone after a reboot.
+- **Cause:** panel changes are runtime only; at startup Hyprland loads
+  nwg-displays' `monitors.lua`.
+- **Fix:** **Use at startup** in the panel, or `stance persist --wire`.
+
+### `stance-monitors.lua exists but is not loaded, so changes are lost on restart …`
 - **Symptom:** `warn persist`; layouts do not survive a Hyprland restart.
 - **Cause:** `stance persist` wrote the file but your config never loads it.
-- **Fix:** add the printed line once to your main config
-  (`require("stance-monitors")`, or `source = ~/.config/hypr/stance-monitors.conf`
-  in legacy configs).
+- **Fix:** `stance persist --wire`, or add the line by hand
+  (`pcall(require, "stance-monitors")`, or `source = ~/.config/hypr/stance-monitors.conf`
+  in legacy configs). Files your config `require`s or `source`s are followed.
 
-### `nwg-displays config loads after stance and will override persisted settings`
-- **Symptom:** `warn nwg_displays`; after a restart your old layout is back.
+### `nwg-displays loads after stance and overrides the saved layout on restart`
+- **Symptom:** `warn persist`; after a restart your old layout is back.
 - **Cause:** `monitors.lua` / `monitors.conf` from nwg-displays is loaded after
-  stance's file and wins.
+  stance's file and wins (also when the stance line sits in an included file,
+  e.g. `custom/general.lua`, that loads earlier).
 - **Fix:** move the stance line below nwg-displays' `require("monitors")`.
+  `--wire` refuses to add a second line in this case.
+
+### `the layout saved for startup differs from the current one`
+- **Fix:** **Use at startup** in the panel (or `stance persist`) to keep the
+  current one; nothing to do if the current layout is temporary.
+
+### `your config loads stance-monitors but the file is missing`
+- **Fix:** `stance persist`. With a plain `require` Hyprland reports an error
+  at startup; the `pcall(require, …)` line `--wire` writes does not.
 
 ### `runtime_dir` warn
 - **Symptom:** `warn runtime_dir`.
@@ -120,12 +136,9 @@ symptom, why it happens and the fix. Messages are matched by their start.
 - **Fix:** nothing. If two identical screens are swapped, give modes and rules
   the connector name (`DP-1`) instead.
 
-### `not set up yet; stance persist will write … and you add require(...) once`
-- **Fix:** only needed if you want layouts to survive a Hyprland restart: run
-  `stance persist`, add the printed line once.
-
-### `nwg-displays config … found; load stance after it so persisted settings win`
-- **Fix:** put the stance line after nwg-displays' in your main config.
+### `changes made with stance last until restart`
+- **Fix:** only needed if you want layouts to survive a Hyprland restart:
+  **Use at startup** in the panel, or `stance persist --wire`.
 
 ### `powerprofilesctl not found; modes cannot switch power profile`
 - **Fix:** install `power-profiles-daemon` (or ignore; `power_profile` in modes

@@ -207,7 +207,10 @@ fn config_checks(dir: &Path, parser: Parser, mons: Option<&[Monitor]>) -> Vec<Ch
         ),
         s if s.saved => (
             Status::Warn,
-            format!("{} exists but is not loaded; {fix}", s.path.display()),
+            format!(
+                "{} exists but is not loaded, so changes are lost on restart; {fix}",
+                s.path.display()
+            ),
         ),
         s if s.nwg => (
             Status::Warn,

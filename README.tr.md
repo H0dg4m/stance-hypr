@@ -83,7 +83,8 @@ stance set eDP-1 --off                (son açık ekranı kapatmayı reddeder)
 stance layout right-of eDP-1 DP-1     left-of | right-of | above | below | mirror | single
 stance arrange DP-1=0x0 eDP-1=2560x360  birden çok ekranı birlikte taşı
 stance confirm | stance revert        bekleyen değişikliği koru / geri al
-stance persist                        ~/.config/hypr/stance-monitors.lua yaz
+stance persist [--wire]               ~/.config/hypr/stance-monitors.lua yaz (--wire: yükle de)
+stance persist status                 yeniden başlatınca ne gelir
 stance mode save work                 mevcut düzeni mod olarak kaydet
                                       (--with-quick: gece ışığı + ses çıkışı da)
 stance mode apply gaming
@@ -233,9 +234,14 @@ Waybar için `stance waybar` ve [contrib/waybar](contrib/waybar).
 ### Kalıcı yapmak
 
 Çalışma anı değişiklikleri bilerek geçicidir (projektör ayarı kalıcı olmasın).
-`stance persist` config klasörüne `stance-monitors.lua` yazar; ana config'ine bir
-kez `require("stance-monitors")` ekle (nwg-displays kullanıyorsan onun
-`require("monitors")` satırından sonra). stance ana config'ine asla dokunmaz.
+Yeniden başlatınca başka bir düzen gelecekse (eski kaydın ya da nwg-displays'inki)
+panel bunu söyler ve **Başlangıçta kullan** düğmesini gösterir. Düğme
+`stance persist --wire` çalıştırır: config klasörüne `stance-monitors.lua` yazar,
+ilk seferde ana config'in sonuna (nwg-displays'in `require("monitors")` satırından
+sonra) korumalı tek bir satır ekler ve eski dosyayı `hyprland.lua.stance-bak` olarak
+saklar. stance ana config'ine yalnız bu durumda dokunur; düz `stance persist` yalnız
+kendi dosyasını yazar ve eklenecek satırı gösterir. `stance persist status`
+yeniden başlatınca ne geleceğini söyler, `stance doctor` değişiklik kaybolacaksa uyarır.
 
 ### Hızlı ayarlar
 

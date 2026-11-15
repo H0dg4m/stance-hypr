@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Layouts that survive a restart (scan docs/scans/1.0-restart.md)
+- Panel: when a restart would bring back another layout (a saved one, or nwg-displays'), the main page says so and offers **Use at startup**. Before, a layout set from the panel silently disappeared at the next login.
+- `stance persist --wire` writes the file and, once, appends `pcall(require, "stance-monitors")` (hyprlang: `source = …`) to the end of the main config, after nwg-displays; the old config is kept as `<name>.stance-bak`; mode and owner are untouched. Refuses when stance already loads before nwg-displays.
+- `stance persist status [--json]`: saved, loaded, overridden by nwg-displays, current, and what a restart brings back.
+- Doctor follows `require`/`source` includes, warns (instead of info) when changes are lost on restart, when the saved layout is stale, and when the config loads a missing file; the legacy nwg-displays check no longer matches `stance-monitors.conf`.
+- Panel: a click while a display change is still running says so instead of doing nothing; an old note is cleared when a later call fails; unreadable `stance monitors` output is reported.
+
 ### Daemon and night light fixes
 - Daemon: a Hyprland config reload no longer undoes a layout set by another tool (nwg-displays, a hand edit). `active.json` now records the layout the mode produced and the one a reload falls back to; if the post-reload layout is neither, the active mode is cleared and logged instead of re-applied. A reload during a confirmation window no longer re-applies the mode (the guardian would revert to an older snapshot). Older `active.json` files keep the previous behaviour.
 - Night light: under systemd, hyprsunset starts in its own transient scope (`systemd-run --user --scope`), so restarting stance.service, the panel or the deck no longer kills it and the 32 MB `MemoryMax` no longer applies to it; falls back to the plain spawn.

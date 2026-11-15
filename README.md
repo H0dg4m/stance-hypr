@@ -84,7 +84,8 @@ stance set eDP-1 --off                (refuses to turn off the last screen)
 stance layout right-of eDP-1 DP-1     left-of | right-of | above | below | mirror | single
 stance arrange DP-1=0x0 eDP-1=2560x360  move several screens at once
 stance confirm | stance revert        keep / undo the pending change
-stance persist                        write ~/.config/hypr/stance-monitors.lua
+stance persist [--wire]               write ~/.config/hypr/stance-monitors.lua (--wire: and load it)
+stance persist status                 what a restart brings back
 stance mode save work                 snapshot the current setup as a mode
                                       (--with-quick: also night light + audio output)
 stance mode apply gaming
@@ -231,10 +232,16 @@ on_power = "battery"     # ac | battery; a matching one wins over a rule without
 
 ### Persisting
 
-Runtime changes are temporary on purpose (a projector should not stick). Run
-`stance persist` to write `stance-monitors.lua` next to your config and add
-`require("stance-monitors")` once – after nwg-displays' `require("monitors")`
-if you use it. stance never edits your main config.
+Runtime changes are temporary on purpose (a projector should not stick). When
+a restart would bring back another layout (yours from before, or nwg-displays'),
+the panel says so and offers **Use at startup**. That runs
+`stance persist --wire`: it writes `stance-monitors.lua` next to your config
+and, the first time, appends one guarded line to the end of your main config
+(after nwg-displays' `require("monitors")`), keeping the old file as
+`hyprland.lua.stance-bak`. This is the only time stance edits your main
+config; plain `stance persist` only writes its own file and prints the line to
+add by hand. `stance persist status` says what a restart brings back, and
+`stance doctor` warns when changes would be lost.
 
 ### Quick controls
 
