@@ -44,6 +44,10 @@ pub fn find(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.is_file())
 }
 
+pub fn find_systemd_run() -> Option<PathBuf> {
+    find("systemd-run")
+}
+
 /// Runs a prepared command (stdio already set) and waits at most `timeout`;
 /// on timeout the child is killed and reaped. True = exited with success.
 pub fn status_timeout(mut cmd: Command, timeout: Duration) -> bool {

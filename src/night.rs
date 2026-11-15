@@ -228,19 +228,52 @@ impl Night {
                 "WAYLAND_DISPLAY is not set; cannot start hyprsunset",
             ));
         }
-        let mut cmd = Command::new(tool);
-        cmd.arg("-t").arg(k.to_string());
-        for (key, val) in self.link.env() {
-            cmd.env(key, val);
+        let env = self.link.env();
+        let plain = || {
+            let mut cmd = Command::new(&tool);
+            cmd.arg("-t").arg(k.to_string());
+            for (key, val) in &env {
+                cmd.env(key, val);
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // Outlives the bar click that started it.
+                .process_group(0)
+                .spawn()
+        };
+        // Under systemd, an own transient scope keeps it out of the calling
+        // service's cgroup (restarts, MemoryMax).
+        let scoped = under_systemd()
+            .then(crate::tool::find_systemd_run)
+            .flatten()
+            .and_then(|sr| {
+                let args = scope_argv(&tool, k, std::process::id(), unique());
+                let mut cmd = Command::new(sr);
+                cmd.args(args);
+                for (key, val) in &env {
+                    cmd.env(key, val);
+                }
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .ok()
+            });
+        let mut child = match scoped {
+            Some(mut c) => {
+                // `--scope` runs hyprsunset as systemd-run's own child and
+                // stays until it exits; an early failure means fall back.
+                std::thread::sleep(Duration::from_millis(150));
+                match c.try_wait() {
+                    Ok(Some(st)) if !st.success() => plain(),
+                    _ => Ok(c),
+                }
+            }
+            None => plain(),
         }
-        let mut child = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            // Outlives the bar click that started it.
-            .process_group(0)
-            .spawn()
-            .map_err(|e| Error::new("night", format!("cannot start hyprsunset: {e}")))?;
+        .map_err(|e| Error::new("night", format!("cannot start hyprsunset: {e}")))?;
         // Reap it whenever it exits (matters in the long-lived daemon).
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -257,6 +290,34 @@ impl Night {
             "hyprsunset started but does not answer",
         ))
     }
+}
+
+fn under_systemd() -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|d| Path::new(&d).join("systemd").is_dir())
+}
+
+fn unique() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Arguments for `systemd-run` that start hyprsunset in its own scope.
+fn scope_argv(tool: &Path, k: u32, pid: u32, nonce: u128) -> Vec<String> {
+    vec![
+        "--user".into(),
+        "--scope".into(),
+        "--quiet".into(),
+        "--collect".into(),
+        format!("--unit=stance-hyprsunset-{pid}-{nonce}"),
+        "--".into(),
+        tool.display().to_string(),
+        "-t".into(),
+        k.to_string(),
+    ]
 }
 
 /// `night_light` in a mode file: `false` (off), `true` (on, last warmth)
@@ -302,6 +363,16 @@ mod tests {
         assert!(check_temperature(4500).is_ok());
         assert!(expect_ok("ok").is_ok());
         assert!(expect_ok("Invalid temperature").is_err());
+    }
+
+    #[test]
+    fn scope_argv_is_a_plain_list() {
+        let a = scope_argv(Path::new("/usr/bin/hyprsunset"), 4500, 7, 9);
+        assert_eq!(a[0], "--user");
+        assert!(a.contains(&"--scope".to_string()));
+        assert!(a.contains(&"--unit=stance-hyprsunset-7-9".to_string()));
+        let dd = a.iter().position(|x| x == "--").unwrap_or(0);
+        assert_eq!(a[dd + 1..], ["/usr/bin/hyprsunset", "-t", "4500"]);
     }
 
     #[test]

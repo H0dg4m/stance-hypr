@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Daemon and night light fixes
+- Daemon: a Hyprland config reload no longer undoes a layout set by another tool (nwg-displays, a hand edit). `active.json` now records the layout the mode produced and the one a reload falls back to; if the post-reload layout is neither, the active mode is cleared and logged instead of re-applied. A reload during a confirmation window no longer re-applies the mode (the guardian would revert to an older snapshot). Older `active.json` files keep the previous behaviour.
+- Night light: under systemd, hyprsunset starts in its own transient scope (`systemd-run --user --scope`), so restarting stance.service, the panel or the deck no longer kills it and the 32 MB `MemoryMax` no longer applies to it; falls back to the plain spawn.
+
 ### 0.9.0 work (candidate: bugs and security only; full scan docs/scans/0.9.0-*.md)
 - No `unwrap`/`expect`/`panic!`/`unreachable!` outside tests, enforced by `[lints.clippy]` in Cargo.toml.
 - Deck: the whole handshake must finish in 10 s (a trickle of bytes no longer holds a slot), at most 2 handshakes per IP; a session with no authenticated frame in 20 s or silent for 60 s is closed; the pairing code allows 3 attempts and ends with the first successful pairing (one bad connection no longer burns it); at most 4 queued actions per session, none run after the session ends or the phone is unpaired; the "phone paired" notice works with names starting with `-`; a received file is saved before the phone hears "done"; FAT/FUSE folders without hard links or RENAME_NOREPLACE get a no-overwrite copy.

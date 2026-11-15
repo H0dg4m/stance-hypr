@@ -318,7 +318,31 @@ fn restore_remembered(ctx: &Ctx, mons: &[crate::model::Monitor], added: &[String
     }
 }
 
+/// What a reload means for the active mode.
+#[derive(Debug, PartialEq)]
+enum Reload {
+    /// Re-apply the mode: the layout is ours or the config's own.
+    Reapply,
+    /// Someone else (nwg-displays, a hand edit) changed the layout.
+    TakenOver,
+}
+
+/// `now` is the layout after the reload; `applied` / `base` are what the
+/// mode left and what a reload falls back to. A reload resets our mode to
+/// the config's layout (`base`); anything else is another tool's doing.
+fn reload_decision(now: &str, applied: &str, base: &str) -> Reload {
+    if now == applied || now == base {
+        Reload::Reapply
+    } else {
+        Reload::TakenOver
+    }
+}
+
 fn on_reload(ctx: &Ctx) {
+    if ctx.pending_info().is_some() {
+        log("reload: a user change is awaiting confirmation, mode not re-applied");
+        return;
+    }
     // Another tool (nwg-displays, a hand edit) may have moved screens.
     if let Ok(mons) = ctx.backend.monitors() {
         crate::memory::record(&ctx.state_dir, &mons);
@@ -326,6 +350,20 @@ fn on_reload(ctx: &Ctx) {
     let Some((mode, extras)) = ctx.active() else {
         return;
     };
+    if let Some((applied, base)) = ctx.active_layouts()
+        && let Ok(mons) = ctx.backend.monitors()
+        && reload_decision(&crate::apply::layout_fingerprint(&mons), &applied, &base)
+            == Reload::TakenOver
+    {
+        log(&format!(
+            "config reloaded with a layout set by another tool, mode `{mode}` no longer active"
+        ));
+        let cleared = ctx.lock().and_then(|_l| ctx.clear_active());
+        if let Err(e) = cleared {
+            log(&format!("could not clear the active mode: {}", e.message));
+        }
+        return;
+    }
     log(&format!("config reloaded, re-applying mode `{mode}`"));
     // A config reload resets compositor options, not night light, audio or
     // brightness: re-apply only what Hyprland forgot.
@@ -392,6 +430,14 @@ fn apply_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_decision_rules() {
+        assert_eq!(reload_decision("a", "a", "b"), Reload::Reapply);
+        assert_eq!(reload_decision("b", "a", "b"), Reload::Reapply);
+        assert_eq!(reload_decision("c", "a", "b"), Reload::TakenOver);
+    }
+
     use std::cell::Cell;
     use std::rc::Rc;
 

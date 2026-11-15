@@ -64,6 +64,41 @@ pub struct Active {
     /// Whether the mode's Hyprland options / power profile were applied.
     #[serde(default)]
     pub extras: bool,
+    /// Layout right after the mode was applied (see `layout_fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<String>,
+    /// Layout before the mode, i.e. what a config reload falls back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// Canonical text of the screen layout: name, mode, position, scale,
+/// transform, enabled, mirror. Sorted by name, so order does not matter.
+pub fn layout_fingerprint(mons: &[Monitor]) -> String {
+    let mut lines: Vec<String> = mons
+        .iter()
+        .map(|m| {
+            format!(
+                "{}|{}x{}@{:.0}|{},{}|{:.2}|{}|{}|{}",
+                m.name,
+                m.width,
+                m.height,
+                m.refresh,
+                m.x,
+                m.y,
+                m.scale,
+                m.transform,
+                m.enabled,
+                m.mirror_of.as_deref().unwrap_or("-")
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+fn layout_names(fp: &str) -> Vec<&str> {
+    fp.lines().filter_map(|l| l.split('|').next()).collect()
 }
 
 /// (mode name or none, extras applied).
@@ -132,6 +167,21 @@ impl Ctx<'_> {
         Some((a.mode?, a.extras))
     }
 
+    /// Layout fingerprints recorded when the active mode was applied:
+    /// (after the mode, before the mode). None for older records.
+    pub fn active_layouts(&self) -> Option<(String, String)> {
+        let a: Active = read_json(&self.active_path())?;
+        if a.session != self.backend.session_id() || a.mode.is_none() {
+            return None;
+        }
+        Some((a.applied?, a.base?))
+    }
+
+    /// Forgets the active mode (someone else took over the layout).
+    pub fn clear_active(&self) -> Result<()> {
+        self.set_active((None, false))
+    }
+
     pub fn active_mode(&self) -> Option<String> {
         self.active().map(|(m, _)| m)
     }
@@ -141,7 +191,32 @@ impl Ctx<'_> {
             session: self.backend.session_id().to_string(),
             mode,
             extras,
+            applied: None,
+            base: None,
         };
+        write_json(&self.active_path(), &a)
+    }
+
+    /// Like `set_active` for a mode that was just applied: also records the
+    /// resulting layout and the one a config reload falls back to.
+    fn set_active_applied(&self, m: ActiveMode, before: &[Monitor]) -> Result<()> {
+        let named = m.0.is_some();
+        let prev: Option<Active> = read_json(&self.active_path());
+        self.set_active(m)?;
+        if !named {
+            return Ok(());
+        }
+        let after = layout_fingerprint(&self.backend.monitors()?);
+        let now = layout_fingerprint(before);
+        // Mode over mode keeps the first base while the same screens exist.
+        let base = prev
+            .filter(|a| a.session == self.backend.session_id() && a.mode.is_some())
+            .and_then(|a| a.base)
+            .filter(|b| layout_names(b) == layout_names(&now))
+            .unwrap_or(now);
+        let mut a: Active = read_json(&self.active_path()).unwrap_or_default();
+        a.applied = Some(after);
+        a.base = Some(base);
         write_json(&self.active_path(), &a)
     }
 
@@ -344,7 +419,7 @@ impl Ctx<'_> {
         }
 
         if let Some(m) = mode_after
-            && let Err(e) = self.set_active(m)
+            && let Err(e) = self.set_active_applied(m, &mons)
         {
             warnings.push(format!("could not record active mode: {}", e.message));
         }
