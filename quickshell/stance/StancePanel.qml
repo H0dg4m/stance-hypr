@@ -171,7 +171,7 @@ ColumnLayout {
     // A restart would bring back another layout: offer to keep this one.
     Rectangle {
         readonly property var st: panel.service.persistState
-        visible: st !== null && panel.service.pending === null && st.current === false
+        visible: st !== null && panel.service.pending === null && st.current === false && panel.service.prefs.startupHint !== false
         Layout.fillWidth: true
         implicitHeight: startupRow.implicitHeight + 16
         radius: panel.theme.chipRadius
@@ -204,6 +204,13 @@ ColumnLayout {
                 icon: "save"
                 label: StanceI18n.t("Use at startup")
                 onClicked: panel.service.persistLayout()
+            }
+            // Runtime-only on purpose: hide the hint (Settings › Displays brings it back).
+            StanceChip {
+                theme: panel.theme
+                icon: "close"
+                label: panel.theme.iconFont === "" ? StanceI18n.t("Hide") : ""
+                onClicked: panel.service.setPref("startupHint", false)
             }
         }
     }

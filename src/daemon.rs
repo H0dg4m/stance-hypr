@@ -327,14 +327,14 @@ enum Reload {
     TakenOver,
 }
 
-/// `now` is the layout after the reload; `applied` / `base` are what the
-/// mode left and what a reload falls back to. A reload resets our mode to
-/// the config's layout (`base`); anything else is another tool's doing.
-fn reload_decision(now: &str, applied: &str, base: &str) -> Reload {
-    if now == applied || now == base {
-        Reload::Reapply
-    } else {
-        Reload::TakenOver
+/// `now` / `then` are the config's monitor rules at the reload and when the
+/// mode was applied. A plain reload (or one caused by an unrelated file,
+/// such as regenerated colours) re-applies the mode; changed rules mean
+/// another tool set a new layout. Unknown rules keep the old behaviour.
+fn reload_decision(now: Option<&str>, then: Option<&str>) -> Reload {
+    match (now, then) {
+        (Some(n), Some(t)) if n != t => Reload::TakenOver,
+        _ => Reload::Reapply,
     }
 }
 
@@ -350,11 +350,12 @@ fn on_reload(ctx: &Ctx) {
     let Some((mode, extras)) = ctx.active() else {
         return;
     };
-    if let Some((applied, base)) = ctx.active_layouts()
-        && let Ok(mons) = ctx.backend.monitors()
-        && reload_decision(&crate::apply::layout_fingerprint(&mons), &applied, &base)
-            == Reload::TakenOver
-    {
+    let now = ctx
+        .backend
+        .parser()
+        .ok()
+        .and_then(crate::persist::monitor_rules);
+    if reload_decision(now.as_deref(), ctx.active_rules().as_deref()) == Reload::TakenOver {
         log(&format!(
             "config reloaded with a layout set by another tool, mode `{mode}` no longer active"
         ));
@@ -433,9 +434,11 @@ mod tests {
 
     #[test]
     fn reload_decision_rules() {
-        assert_eq!(reload_decision("a", "a", "b"), Reload::Reapply);
-        assert_eq!(reload_decision("b", "a", "b"), Reload::Reapply);
-        assert_eq!(reload_decision("c", "a", "b"), Reload::TakenOver);
+        assert_eq!(reload_decision(Some("a"), Some("a")), Reload::Reapply);
+        assert_eq!(reload_decision(Some("b"), Some("a")), Reload::TakenOver);
+        // Old active.json or unreadable config: re-apply as before.
+        assert_eq!(reload_decision(Some("b"), None), Reload::Reapply);
+        assert_eq!(reload_decision(None, Some("a")), Reload::Reapply);
     }
 
     use std::cell::Cell;

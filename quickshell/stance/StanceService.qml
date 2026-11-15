@@ -54,7 +54,9 @@ Item {
         themeDark: "stance-dark",
         themeOverrides: {},
         lang: "auto",
-        settingsPage: "general"
+        settingsPage: "general",
+        // The panel row that says a restart would bring back another layout.
+        startupHint: true
     })
     readonly property var settingsPages: ["general", "layout", "appearance", "displays", "quick", "clip", "phone", "features", "health"]
     property var prefs: prefDefaults
@@ -126,7 +128,7 @@ Item {
     // Unknown keys, wrong types and out-of-range values fall back to defaults.
     function normPrefs(o) {
         const d = prefDefaults;
-        const out = { board: [], known: [], onboarded: true, confirmTimeout: d.confirmTimeout, compact: d.compact, theme: "", themeLight: d.themeLight, themeDark: d.themeDark, themeOverrides: {}, lang: "auto", settingsPage: "general" };
+        const out = { board: [], known: [], onboarded: true, confirmTimeout: d.confirmTimeout, compact: d.compact, theme: "", themeLight: d.themeLight, themeDark: d.themeDark, themeOverrides: {}, lang: "auto", settingsPage: "general", startupHint: true };
         // Schema 1 had show.<part> switches; no board at all = the default one.
         if (o && Array.isArray(o.board))
             out.board = StanceWidgets.normBoard(o.board);
@@ -146,6 +148,8 @@ Item {
             out.confirmTimeout = Math.max(5, Math.min(60, Math.round(o.confirmTimeout)));
         if (o && typeof o.compact === "boolean")
             out.compact = o.compact;
+        if (o && typeof o.startupHint === "boolean")
+            out.startupHint = o.startupHint;
         if (o && typeof o.theme === "string" && /^[a-z0-9-]{1,40}$/.test(o.theme))
             out.theme = o.theme;
         if (o && typeof o.themeLight === "string" && /^[a-z0-9-]{1,40}$/.test(o.themeLight))
@@ -619,6 +623,11 @@ Item {
                 } else {
                     svc.lastError = "";
                     svc.lastNote = (r.data && r.data.warnings && r.data.warnings.length) ? r.data.warnings.join("\n") : "";
+                    // `persist --wire` edited the user's Hyprland config: say so.
+                    if (r.data && r.data.wired === true && r.data.status)
+                        svc.lastNote = StanceI18n.f("Added one line to %1 (old file kept as .stance-bak)", r.data.status.config);
+                    else if (r.data && r.data.wired === false && r.data.path)
+                        svc.lastNote = StanceI18n.t("Saved; this layout is used at startup");
                 }
                 svc.refresh();
                 pendingFile.reload();

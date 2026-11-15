@@ -145,59 +145,191 @@ fn splice(
         return;
     }
     seen.push(key);
-    let Ok(text) = store::read_checked(file) else {
+    let Some(text) = read_config(file) else {
         return;
     };
-    let c = comment(parser);
+    let mut block = false;
     for line in text.lines() {
-        out.push(line.to_string());
-        let l = line.trim();
-        if l.starts_with(c) {
-            continue;
-        }
-        if let Some(inc) = include_of(l, dir, parser) {
+        let code = match parser {
+            Parser::Lua => strip_lua_comment(line, &mut block),
+            Parser::Legacy if line.trim_start().starts_with('#') => String::new(),
+            Parser::Legacy => line.to_string(),
+        };
+        // Comments are dropped, so callers only ever see active code.
+        out.push(code.clone());
+        for inc in includes_of(code.trim(), dir, parser) {
             splice(&inc, dir, parser, depth + 1, seen, out);
         }
     }
 }
 
-/// The file a config line loads, if any.
-fn include_of(l: &str, dir: &Path, parser: Parser) -> Option<PathBuf> {
-    match parser {
-        Parser::Lua => {
-            let rest = &l[l.find("require")? + "require".len()..];
-            let rest = rest.trim_start_matches(['(', ' ', ',']);
-            let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-            let name = &rest[1..1 + rest[1..].find(q)?];
-            if name.is_empty() || name.contains("..") || name.contains('/') {
-                return None;
+/// Reads a config file for inspection only (nothing from it is executed):
+/// a regular file owned by us, at most 1 MiB. Group-writable dotfiles are
+/// fine here, unlike for state files.
+fn read_config(file: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let f = std::fs::File::open(file).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != crate::hypr::current_uid().ok()? || meta.len() > 1 << 20 {
+        return None;
+    }
+    let mut s = String::new();
+    f.take(1 << 20).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// The code part of a Lua line: `--` line comments and `--[[ … ]]` blocks
+/// removed (`block` carries an open block to the next line). Strings are
+/// respected so `"a--b"` stays whole.
+fn strip_lua_comment(line: &str, block: &mut bool) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        if *block {
+            match rest.find("]]") {
+                Some(i) => {
+                    rest = &rest[i + 2..];
+                    *block = false;
+                }
+                None => return out,
             }
-            Some(dir.join(format!("{}.lua", name.replace('.', "/"))))
         }
-        Parser::Legacy => {
-            let v = l
-                .strip_prefix("source")?
-                .trim_start()
-                .strip_prefix('=')?
-                .trim();
-            let v = v.split('#').next()?.trim();
-            let p = match v.strip_prefix("~/") {
-                Some(r) => PathBuf::from(std::env::var_os("HOME")?).join(r),
-                None => PathBuf::from(v),
-            };
-            p.is_absolute().then_some(p)
+        let mut quote: Option<char> = None;
+        let mut cut = None;
+        let mut prev = '\0';
+        for (i, ch) in rest.char_indices() {
+            match quote {
+                Some(q) if ch == q && prev != '\\' => quote = None,
+                Some(_) => {}
+                None if ch == '"' || ch == '\'' => quote = Some(ch),
+                None if ch == '-' && rest[i..].starts_with("--") => {
+                    cut = Some(i);
+                    break;
+                }
+                None => {}
+            }
+            prev = ch;
+        }
+        let Some(i) = cut else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i]);
+        if rest[i + 2..].starts_with("[[") {
+            *block = true;
+            rest = &rest[i + 4..];
+        } else {
+            return out;
         }
     }
 }
 
-/// Body of a persist file without its header comments, for comparing a
-/// saved file with what the current setup would produce.
-fn body(text: &str, parser: Parser) -> String {
+/// The files a config line loads, if any. Lua `require("a.b")` resolves
+/// under the config dir; hyprlang `source = …` takes absolute, `~/`,
+/// `$HOME/` and config-relative paths and a `*` in the file name.
+fn includes_of(l: &str, dir: &Path, parser: Parser) -> Vec<PathBuf> {
+    match parser {
+        Parser::Lua => lua_require(l, dir).into_iter().collect(),
+        Parser::Legacy => legacy_source(l, dir),
+    }
+}
+
+fn lua_require(l: &str, dir: &Path) -> Option<PathBuf> {
+    let rest = &l[l.find("require")? + "require".len()..];
+    let rest = rest.trim_start_matches(['(', ' ', ',']);
+    let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let name = &rest[1..1 + rest[1..].find(q)?];
+    if name.is_empty() || name.contains("..") || name.contains('/') {
+        return None;
+    }
+    Some(dir.join(format!("{}.lua", name.replace('.', "/"))))
+}
+
+fn legacy_source(l: &str, dir: &Path) -> Vec<PathBuf> {
+    const MAX_GLOB: usize = 64;
+    let Some(v) = l
+        .strip_prefix("source")
+        .and_then(|r| r.trim_start().strip_prefix('='))
+        .and_then(|v| v.split('#').next())
+        .map(str::trim)
+    else {
+        return Vec::new();
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let p = if let Some(r) = v.strip_prefix("~/").or_else(|| v.strip_prefix("$HOME/")) {
+        match home {
+            Some(h) => h.join(r),
+            None => return Vec::new(),
+        }
+    } else if v.starts_with('/') {
+        PathBuf::from(v)
+    } else if v.is_empty() || v.starts_with('$') {
+        return Vec::new();
+    } else {
+        dir.join(v)
+    };
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if !name.contains('*') {
+        return vec![p];
+    }
+    let (pre, post) = name.split_once('*').unwrap_or((name, ""));
+    let Some(parent) = p.parent() else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|f| {
+            f.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.len() >= pre.len() + post.len() && n.starts_with(pre) && n.ends_with(post)
+            })
+        })
+        .take(MAX_GLOB)
+        .collect();
+    found.sort();
+    found
+}
+
+/// The monitor rules the config loads at startup (every non-comment
+/// `hl.monitor` / `monitor =` line, in load order). It changes when
+/// nwg-displays or a hand edit changes the layout, not when unrelated files
+/// (colours, binds) are rewritten. None if the config cannot be read.
+pub fn monitor_rules(parser: Parser) -> Option<String> {
+    let main = main_config(parser).ok()?;
+    let lines = flatten(&main, parser);
+    if lines.is_empty() {
+        return None;
+    }
+    let c = comment(parser);
+    let mut out = String::new();
+    let mut in_rule = false;
+    for l in lines.iter().map(|l| l.trim()) {
+        if l.starts_with(c) {
+            continue;
+        }
+        let starts = match parser {
+            Parser::Lua => l.contains("hl.monitor("),
+            Parser::Legacy => l.starts_with("monitor") && l.contains('='),
+        };
+        // Lua rules span lines up to the closing `})`.
+        if starts || in_rule {
+            out.push_str(l);
+            out.push('\n');
+            in_rule = parser == Parser::Lua && !l.contains("})");
+        }
+    }
+    Some(out)
+}
+
+/// Rule lines of a persist file, without comments and blank lines.
+fn body_lines(text: &str, parser: Parser) -> impl Iterator<Item = &str> {
     let c = comment(parser);
     text.lines()
-        .filter(|l| !l.trim_start().starts_with(c) && !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(str::trim)
+        .filter(move |l| !l.starts_with(c) && !l.is_empty())
 }
 
 #[derive(Debug, Serialize)]
@@ -242,10 +374,14 @@ pub fn status_in(dir: &Path, mons: Option<&[Monitor]>, parser: Parser) -> Status
     let wired = load_at.is_some();
     let loaded = saved && wired;
     let overridden = matches!((load_at, nwg_at), (Some(s), Some(n)) if n > s);
+    // One rule line per monitor: the saved file is current if it holds the
+    // rule of every connected screen, in any order; rules for screens not
+    // connected now (a projector) do not count.
     let current = mons.map(|m| {
-        saved_text
-            .as_deref()
-            .is_some_and(|t| render(m, parser).is_ok_and(|r| body(t, parser) == body(&r, parser)))
+        saved_text.as_deref().is_some_and(|t| {
+            let saved: Vec<&str> = body_lines(t, parser).collect();
+            render(m, parser).is_ok_and(|r| body_lines(&r, parser).all(|l| saved.contains(&l)))
+        })
     });
     let startup = if loaded && !overridden {
         "stance"
@@ -277,8 +413,33 @@ pub fn wire(parser: Parser) -> Result<bool> {
 
 fn wire_in(config: &Path, parser: Parser) -> Result<bool> {
     let config = config.to_path_buf();
-    let text = store::read_checked(&config)?;
+    let text = read_config(&config).ok_or_else(|| {
+        Error::new(
+            "io",
+            format!(
+                "cannot read {} (it must be a regular file you own, under 1 MiB)",
+                config.display()
+            ),
+        )
+    })?;
     let all = flatten(&config, parser).join("\n");
+    // A chunk that ends in `return …` cannot take a statement after it.
+    let mut block = false;
+    let last = text
+        .lines()
+        .map(|l| strip_lua_comment(l, &mut block))
+        .filter(|l| !l.trim().is_empty())
+        .last();
+    if parser == Parser::Lua && last.is_some_and(|l| l.trim().starts_with("return")) {
+        return Err(Error::new(
+            "order",
+            format!(
+                "{} ends with `return`; add `{}` above it by hand",
+                config.display(),
+                wire_line(parser)
+            ),
+        ));
+    }
     let load_at = load_line_at(&all, parser);
     let nwg_at = nwg_line_at(&all, parser);
     match (load_at, nwg_at) {
@@ -443,6 +604,45 @@ mod tests {
     }
 
     #[test]
+    fn lua_comments_are_not_code() {
+        let mut b = false;
+        assert_eq!(
+            strip_lua_comment("x() -- require(\"monitors\")", &mut b),
+            "x() "
+        );
+        assert_eq!(strip_lua_comment("s = \"a--b\"", &mut b), "s = \"a--b\"");
+        assert_eq!(strip_lua_comment("a() --[[ start", &mut b), "a() ");
+        assert!(b);
+        assert_eq!(strip_lua_comment("require(\"monitors\")", &mut b), "");
+        assert_eq!(strip_lua_comment("]] b()", &mut b), " b()");
+        assert!(!b);
+        assert_eq!(strip_lua_comment("--[[ x ]] c()", &mut b), " c()");
+    }
+
+    #[test]
+    fn legacy_sources_relative_and_glob() {
+        let d = tmp("legacy");
+        std::fs::create_dir_all(d.join("conf.d")).unwrap();
+        std::fs::write(
+            d.join("hyprland.conf"),
+            "source = conf.d/*.conf\nsource = custom/late.conf\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("conf.d/10-stance.conf"),
+            "source = ~/.config/hypr/stance-monitors.conf\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("conf.d/20-nwg.conf"), "# comment\n").unwrap();
+        std::fs::write(d.join("custom/late.conf"), "source = ./monitors.conf\n").unwrap();
+        std::fs::write(d.join("monitors.conf"), "# Generated by nwg-displays\n").unwrap();
+        std::fs::write(d.join("stance-monitors.conf"), "monitor = A-1,disable\n").unwrap();
+        let st = status_in(&d, None, Parser::Legacy);
+        assert!(st.wired && st.nwg && st.overridden, "{st:?}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
     fn follows_requires_in_load_order() {
         let d = tmp("flat");
         std::fs::write(
@@ -502,6 +702,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wire_in(&main, Parser::Lua).unwrap_err().code, "order");
+        // A trailing `return` would make the appended line a syntax error.
+        std::fs::write(&main, "require(\"x\")\nreturn M\n").unwrap();
+        assert_eq!(wire_in(&main, Parser::Lua).unwrap_err().code, "order");
+        // …but a module that ends in `return` is fine.
+        std::fs::write(d.join("x.lua"), "return {}\n").unwrap();
+        std::fs::write(&main, "require(\"x\")\n").unwrap();
+        assert!(wire_in(&main, Parser::Lua).unwrap());
+        // Group-writable dotfiles are read (inspection only).
+        std::fs::write(&main, "require(\"monitors\")\n").unwrap();
+        std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(wire_in(&main, Parser::Lua).unwrap());
         std::fs::remove_dir_all(&d).ok();
     }
 

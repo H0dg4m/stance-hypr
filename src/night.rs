@@ -261,29 +261,34 @@ impl Night {
                     .spawn()
                     .ok()
             });
+        let err = |e: std::io::Error| Error::new("night", format!("cannot start hyprsunset: {e}"));
+        let mut via_scope = scoped.is_some();
         let mut child = match scoped {
-            Some(mut c) => {
-                // `--scope` runs hyprsunset as systemd-run's own child and
-                // stays until it exits; an early failure means fall back.
-                std::thread::sleep(Duration::from_millis(150));
-                match c.try_wait() {
-                    Ok(Some(st)) if !st.success() => plain(),
-                    _ => Ok(c),
-                }
+            Some(c) => c,
+            None => plain().map_err(err)?,
+        };
+        // `--scope` runs hyprsunset as systemd-run's own child and stays
+        // until it exits. If it exits before hyprsunset answers (no user
+        // manager, a D-Bus timeout), fall back to a plain spawn once.
+        let t0 = Instant::now();
+        let mut ok = false;
+        while t0.elapsed() < START_WAIT {
+            std::thread::sleep(Duration::from_millis(100));
+            if self.temperature() == Some(k) {
+                ok = true;
+                break;
             }
-            None => plain(),
+            if via_scope && matches!(child.try_wait(), Ok(Some(_))) {
+                via_scope = false;
+                child = plain().map_err(err)?;
+            }
         }
-        .map_err(|e| Error::new("night", format!("cannot start hyprsunset: {e}")))?;
         // Reap it whenever it exits (matters in the long-lived daemon).
         std::thread::spawn(move || {
             let _ = child.wait();
         });
-        let t0 = Instant::now();
-        while t0.elapsed() < START_WAIT {
-            std::thread::sleep(Duration::from_millis(100));
-            if self.temperature() == Some(k) {
-                return Ok(());
-            }
+        if ok {
+            return Ok(());
         }
         Err(Error::new(
             "night",

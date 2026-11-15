@@ -115,6 +115,41 @@ ColumnLayout {
     StanceSection {
         Layout.fillWidth: true
         theme: page.theme
+        icon: "restart_alt"
+        title: StanceI18n.t("Startup")
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Body { text: StanceI18n.t("Say when a restart would bring back another layout"); Layout.fillWidth: true }
+            StanceSwitch {
+                theme: page.theme
+                checked: page.prefs.startupHint !== false
+                onToggled: v => page.service.setPref("startupHint", v)
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Note {
+                readonly property var st: page.service.persistState
+                text: !st ? StanceI18n.t("stance cannot tell what loads at startup here.")
+                    : st.startup === "stance" ? (st.current === false ? StanceI18n.t("At startup: your saved layout (not the current one).") : StanceI18n.t("At startup: the current layout."))
+                    : st.startup === "nwg-displays" ? StanceI18n.t("At startup: the nwg-displays layout.")
+                    : StanceI18n.t("At startup: the layout in your Hyprland config.")
+                Layout.fillWidth: true
+            }
+            StanceChip {
+                visible: page.service.persistState !== null && page.service.persistState.current === false && !page.service.persistState.overridden
+                theme: page.theme
+                icon: "save"
+                label: StanceI18n.t("Use at startup")
+                onClicked: page.service.persistLayout()
+            }
+        }
+    }
+    StanceSection {
+        Layout.fillWidth: true
+        theme: page.theme
         icon: "bookmarks"
         title: StanceI18n.t("Saved modes")
         Flow {
